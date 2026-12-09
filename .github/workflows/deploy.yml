@@ -21,6 +21,64 @@ env:
   IMAGE_NAME: tfi-backend
 
 jobs:
+  calidad:
+    name: Calidad SonarCloud
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Instalar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Instalar scanner
+        run: dotnet tool install dotnet-sonarscanner --tool-path "${{ runner.temp }}/sonar-scanner"
+
+      - name: Iniciar análisis
+        shell: pwsh
+        run: |
+          if (-not $env:SONAR_TOKEN -or -not $env:SONAR_PROJECT_KEY -or -not $env:SONAR_ORGANIZATION) {
+            throw "Configurar SONAR_TOKEN, SONAR_PROJECT_KEY y SONAR_ORGANIZATION."
+          }
+          & "${{ runner.temp }}/sonar-scanner/dotnet-sonarscanner" begin "/k:$env:SONAR_PROJECT_KEY" "/o:$env:SONAR_ORGANIZATION" "/d:sonar.token=$env:SONAR_TOKEN" "/d:sonar.cs.opencover.reportsPaths=**/TestResults/**/coverage.opencover.xml" "/d:sonar.exclusions=**/bin/**,**/obj/**,**/Migrations/**" "/d:sonar.qualitygate.wait=true"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar solución
+        run: dotnet build "$env:SOLUTION_PATH" --configuration Release --no-incremental
+
+      - name: Ejecutar pruebas y obtener cobertura
+        run: dotnet test "$env:SOLUTION_PATH" --configuration Release --no-build --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+
+      - name: Publicar cobertura
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cobertura-opencover
+          path: '**/TestResults/**/coverage.opencover.xml'
+          if-no-files-found: warn
+
+      - name: Finalizar análisis y comprobar Quality Gate
+        shell: pwsh
+        run: |
+          & "${{ runner.temp }}/sonar-scanner/dotnet-sonarscanner" end "/d:sonar.token=$env:SONAR_TOKEN"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   pruebas:
     name: Pruebas automatizadas
     runs-on: ubuntu-latest
